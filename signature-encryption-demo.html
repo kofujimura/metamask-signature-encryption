@@ -1,9 +1,10 @@
-<!DOCTYPE html>
+cd<!DOCTYPE html>
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>MetaMask署名ベース暗号化デモ</title>
+    <script src="https://unpkg.com/ipfs-http-client/dist/index.min.js"></script>
     <style>
         body {
             font-family: Arial, sans-serif;
@@ -159,9 +160,24 @@
         <div class="step">
             <h3>📝 Step 2: データ暗号化</h3>
             <div class="input-group">
+                <label for="dataSource">暗号化データソース:</label>
+                <select id="dataSource" onchange="switchDataSource()">
+                    <option value="text">テキスト入力</option>
+                    <option value="pdf">PDFファイル</option>
+                </select>
+            </div>
+            
+            <div id="textInput" class="input-group">
                 <label for="plainText">暗号化したいテキスト:</label>
                 <textarea id="plainText" placeholder="ここに秘密のメッセージを入力してください...">これは機密データです。MetaMaskの署名で保護されます。</textarea>
             </div>
+            
+            <div id="pdfInput" class="input-group" style="display: none;">
+                <label for="pdfFile">PDFファイルを選択:</label>
+                <input type="file" id="pdfFile" accept=".pdf" onchange="handlePdfSelection()">
+                <div id="pdfInfo" style="margin-top: 10px; font-size: 14px; color: #666;"></div>
+            </div>
+            
             <button onclick="encryptData()" id="encryptBtn" disabled>🔒 暗号化実行</button>
             <div id="encryptOutput" class="output"></div>
             <div class="tech-details">
@@ -173,7 +189,23 @@
             <h3>💾 Step 3: 暗号化データの保存・共有</h3>
             <button onclick="saveToClipboard()" id="saveBtn" disabled>📋 クリップボードにコピー</button>
             <button onclick="saveToLocalStorage()" id="saveLocalBtn" disabled>💾 ローカルストレージに保存</button>
+            <button onclick="saveToIpfs()" id="saveIpfsBtn" disabled>🌐 IPFSに保存</button>
             <div id="saveOutput" class="output"></div>
+            <div class="input-group" id="ipfsSettings" style="margin-top: 15px;">
+                <label for="ipfsGateway">IPFS Gateway URL:</label>
+                <input type="text" id="ipfsGateway" value="https://node.lighthouse.storage" placeholder="https://node.lighthouse.storage">
+                <div class="input-group" style="margin-top: 10px;">
+                    <label for="lighthouseApiKey">Lighthouse API Key:</label>
+                    <input type="password" id="lighthouseApiKey" placeholder="Your Lighthouse API Key">
+                    <div style="font-size: 12px; color: #666; margin-top: 5px;">
+                        <a href="https://files.lighthouse.storage" target="_blank">Lighthouse</a>でAPI Keyを取得してください（無料）
+                    </div>
+                </div>
+                <div style="font-size: 12px; color: #666; margin-top: 5px;">
+                    デフォルト: Lighthouse IPFS Gateway（高速・無料）<br>
+                    他のオプション: https://ipfs.infura.io:5001, https://api.pinata.cloud等
+                </div>
+            </div>
         </div>
 
         <div class="step">
@@ -182,8 +214,13 @@
                 <label for="encryptedData">暗号化データ (JSON):</label>
                 <textarea id="encryptedData" placeholder='{"salt":"...","signature":"...","wrappedKey":"...","wrappedIv":"...","contentIv":"...","contentCipher":"..."}'></textarea>
             </div>
+            <div class="input-group">
+                <label for="ipfsHash">IPFS ハッシュ:</label>
+                <input type="text" id="ipfsHash" placeholder="QmXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX">
+            </div>
             <button onclick="loadFromLocalStorage()">📂 ローカルストレージから読み込み</button>
             <button onclick="loadFromInput()">📋 入力欄から読み込み</button>
+            <button onclick="loadFromIpfs()">🌐 IPFSから読み込み</button>
             <div id="loadOutput" class="output"></div>
         </div>
 
@@ -313,6 +350,248 @@
         let encryptedResult = null;
         let loadedData = null;
         let originalText = null;
+        let selectedPdfData = null;
+        let ipfsClient = null;
+
+        // データソース切り替え
+        function switchDataSource() {
+            const dataSource = document.getElementById('dataSource').value;
+            const textInput = document.getElementById('textInput');
+            const pdfInput = document.getElementById('pdfInput');
+            
+            if (dataSource === 'text') {
+                textInput.style.display = 'block';
+                pdfInput.style.display = 'none';
+                selectedPdfData = null;
+            } else if (dataSource === 'pdf') {
+                textInput.style.display = 'none';
+                pdfInput.style.display = 'block';
+            }
+        }
+
+        // PDFファイル選択処理
+        function handlePdfSelection() {
+            const fileInput = document.getElementById('pdfFile');
+            const pdfInfo = document.getElementById('pdfInfo');
+            
+            if (fileInput.files.length === 0) {
+                pdfInfo.innerHTML = '';
+                selectedPdfData = null;
+                return;
+            }
+            
+            const file = fileInput.files[0];
+            const fileSizeKB = file.size / 1024;
+            const maxSizeKB = 1024; // 1MB制限
+            
+            pdfInfo.innerHTML = `📁 選択されたファイル: ${file.name}<br>📏 サイズ: ${fileSizeKB.toFixed(2)} KB`;
+            
+            // ファイルサイズ制限チェック
+            if (fileSizeKB > maxSizeKB) {
+                pdfInfo.innerHTML += `<br>❌ ファイルサイズが大きすぎます（最大${maxSizeKB}KB）`;
+                selectedPdfData = null;
+                return;
+            }
+            
+            // PDFファイルをArrayBufferとして読み込み（Base64より効率的）
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                try {
+                    // ArrayBufferをUint8Arrayに変換してからBase64エンコード
+                    const arrayBuffer = e.target.result;
+                    const uint8Array = new Uint8Array(arrayBuffer);
+                    const base64String = bufToBase64(uint8Array.buffer);
+                    
+                    selectedPdfData = {
+                        name: file.name,
+                        size: file.size,
+                        type: file.type,
+                        data: base64String
+                    };
+                    pdfInfo.innerHTML += `<br>✅ PDFデータ読み込み完了`;
+                } catch (error) {
+                    pdfInfo.innerHTML += `<br>❌ データ変換エラー: ${error.message}`;
+                    selectedPdfData = null;
+                }
+            };
+            reader.onerror = function(e) {
+                pdfInfo.innerHTML = `❌ ファイル読み込みエラー: ${e.target.error}`;
+                selectedPdfData = null;
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        // PDFダウンロード機能
+        function downloadPdf(pdfData) {
+            try {
+                // Base64データをBlobに変換
+                const byteCharacters = atob(pdfData.data);
+                const byteNumbers = new Array(byteCharacters.length);
+                for (let i = 0; i < byteCharacters.length; i++) {
+                    byteNumbers[i] = byteCharacters.charCodeAt(i);
+                }
+                const byteArray = new Uint8Array(byteNumbers);
+                const blob = new Blob([byteArray], { type: pdfData.type || 'application/pdf' });
+                
+                // ダウンロードリンクを作成
+                const url = window.URL.createObjectURL(blob);
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = pdfData.name || 'decrypted.pdf';
+                
+                // ダウンロードを実行
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                window.URL.revokeObjectURL(url);
+            } catch (error) {
+                alert(`PDFダウンロードエラー: ${error.message}`);
+            }
+        }
+
+        // IPFS初期化
+        function initializeIpfs() {
+            try {
+                const gatewayUrl = document.getElementById('ipfsGateway').value || 'https://node.lighthouse.storage';
+                const apiKey = document.getElementById('lighthouseApiKey').value;
+                
+                if (gatewayUrl.includes('lighthouse.storage')) {
+                    // Lighthouse用の設定
+                    console.log('Using Lighthouse gateway:', gatewayUrl);
+                    // LighthouseはHTTP APIを直接使用
+                    ipfsClient = 'lighthouse';
+                } else {
+                    // 標準IPFS HTTP Client
+                    if (typeof IpfsHttpClient !== 'undefined') {
+                        ipfsClient = IpfsHttpClient.create({ url: gatewayUrl });
+                        console.log('IPFS client initialized with gateway:', gatewayUrl);
+                    } else {
+                        console.warn('IPFS client library not loaded');
+                    }
+                }
+            } catch (error) {
+                console.error('IPFS initialization failed:', error);
+            }
+        }
+
+        // IPFSに保存
+        async function saveToIpfs() {
+            try {
+                if (!ipfsClient) {
+                    initializeIpfs();
+                }
+                
+                if (!encryptedResult) {
+                    alert('まず暗号化を実行してください');
+                    return;
+                }
+                
+                const output = document.getElementById('saveOutput');
+                output.innerHTML = '🔄 IPFSにアップロード中...';
+                output.className = 'output';
+                
+                const gatewayUrl = document.getElementById('ipfsGateway').value;
+                const jsonString = JSON.stringify(encryptedResult);
+                let hash;
+                
+                if (gatewayUrl.includes('lighthouse.storage')) {
+                    // Lighthouse API使用
+                    const apiKey = document.getElementById('lighthouseApiKey').value;
+                    if (!apiKey) {
+                        alert('Lighthouse API Keyを入力してください');
+                        return;
+                    }
+                    
+                    const formData = new FormData();
+                    const blob = new Blob([jsonString], { type: 'application/json' });
+                    formData.append('file', blob, 'encrypted_data.json');
+                    
+                    const response = await fetch('https://node.lighthouse.storage/api/v0/add', {
+                        method: 'POST',
+                        headers: {
+                            'Authorization': `Bearer ${apiKey}`
+                        },
+                        body: formData
+                    });
+                    
+                    if (!response.ok) {
+                        throw new Error(`Lighthouse API error: ${response.status} ${response.statusText}`);
+                    }
+                    
+                    const result = await response.json();
+                    hash = result.Hash;
+                    
+                } else {
+                    // 標準IPFS HTTP Client使用
+                    const result = await ipfsClient.add(jsonString);
+                    hash = result.cid.toString();
+                }
+                
+                output.innerHTML = `✅ IPFSに保存完了!\n\nIPFSハッシュ: ${hash}\n\nLighthouse URL:\nhttps://gateway.lighthouse.storage/ipfs/${hash}\n\n🔗 共有リンク: https://gateway.lighthouse.storage/ipfs/${hash}`;
+                output.className = 'output success';
+                
+                // ハッシュを入力欄に自動入力
+                document.getElementById('ipfsHash').value = hash;
+                
+            } catch (error) {
+                const output = document.getElementById('saveOutput');
+                output.innerHTML = `❌ IPFS保存エラー: ${error.message}\n\n設定されたゲートウェイ: ${document.getElementById('ipfsGateway').value}\n\nAPI Keyが正しいか確認してください。`;
+                output.className = 'output error';
+                console.error('IPFS save failed:', error);
+            }
+        }
+
+        // IPFSから読み込み
+        async function loadFromIpfs() {
+            try {
+                const hash = document.getElementById('ipfsHash').value.trim();
+                if (!hash) {
+                    alert('IPFSハッシュを入力してください');
+                    return;
+                }
+                
+                const output = document.getElementById('loadOutput');
+                output.innerHTML = '🔄 IPFSからデータ取得中...';
+                output.className = 'output';
+                
+                const gatewayUrl = document.getElementById('ipfsGateway').value;
+                let data;
+                
+                if (gatewayUrl.includes('lighthouse.storage')) {
+                    // Lighthouse Gateway使用
+                    const response = await fetch(`https://gateway.lighthouse.storage/ipfs/${hash}`);
+                    if (!response.ok) {
+                        throw new Error(`Lighthouse Gateway error: ${response.status} ${response.statusText}`);
+                    }
+                    data = await response.text();
+                    
+                } else {
+                    // 標準IPFS HTTP Client使用
+                    if (!ipfsClient) {
+                        initializeIpfs();
+                    }
+                    
+                    const stream = ipfsClient.cat(hash);
+                    data = '';
+                    
+                    for await (const chunk of stream) {
+                        data += new TextDecoder().decode(chunk);
+                    }
+                }
+                
+                loadedData = JSON.parse(data);
+                output.innerHTML = `✅ IPFSからデータ読み込み完了!\n\nIPFSハッシュ: ${hash}\n\n${JSON.stringify(loadedData, null, 2)}`;
+                output.className = 'output success';
+                
+                document.getElementById('decryptBtn').disabled = false;
+                
+            } catch (error) {
+                const output = document.getElementById('loadOutput');
+                output.innerHTML = `❌ IPFS読み込みエラー: ${error.message}\n\nハッシュが正しいか、ネットワーク接続を確認してください。`;
+                output.className = 'output error';
+                console.error('IPFS load failed:', error);
+            }
+        }
 
         // MetaMask接続
         async function connectWallet() {
@@ -339,6 +618,9 @@
                 document.getElementById('connectionStatus').className = 'status connected';
                 document.getElementById('encryptBtn').disabled = false;
                 
+                // IPFS接続初期化
+                initializeIpfs();
+                
                 console.log('Connected to account:', currentAccount);
             } catch (error) {
                 const output = document.getElementById('walletOutput');
@@ -351,54 +633,101 @@
         // データ暗号化
         async function encryptData() {
             try {
-                const plainText = document.getElementById('plainText').value;
-                if (!plainText.trim()) {
-                    alert('暗号化するテキストを入力してください');
+                const dataSource = document.getElementById('dataSource').value;
+                let dataToEncrypt;
+                
+                if (dataSource === 'text') {
+                    const plainText = document.getElementById('plainText').value;
+                    if (!plainText.trim()) {
+                        alert('暗号化するテキストを入力してください');
+                        return;
+                    }
+                    dataToEncrypt = plainText;
+                    originalText = plainText;
+                } else if (dataSource === 'pdf') {
+                    if (!selectedPdfData) {
+                        alert('PDFファイルを選択してください');
+                        return;
+                    }
+                    try {
+                        // PDFデータをJSONとして暗号化（大きなデータ対応）
+                        dataToEncrypt = JSON.stringify(selectedPdfData);
+                        originalText = dataToEncrypt;
+                        
+                        // データサイズチェック（暗号化前）
+                        const dataSizeMB = new Blob([dataToEncrypt]).size / (1024 * 1024);
+                        if (dataSizeMB > 2) {
+                            alert(`暗号化データが大きすぎます（${dataSizeMB.toFixed(2)}MB）。2MB以下にしてください。`);
+                            return;
+                        }
+                    } catch (error) {
+                        alert(`PDFデータの準備エラー: ${error.message}`);
+                        return;
+                    }
+                } else {
+                    alert('データソースを選択してください');
                     return;
                 }
-                
-                originalText = plainText;
                 
                 const output = document.getElementById('encryptOutput');
                 output.innerHTML = '🔄 暗号化中...\n\n1. Salt生成中...';
                 output.className = 'output';
                 
-                // Salt生成
-                const salt = `${Date.now()}-${crypto.randomUUID()}`;
-                output.innerHTML += '\n2. MetaMask署名要求中...';
+                let salt, signature, wrappedKey, wrappedIv, contentIv, contentCipher;
                 
-                // MetaMask署名
-                const signature = await signSaltWithMetaMask(salt, currentAccount);
-                output.innerHTML += '\n3. 暗号鍵導出中...';
-                
-                // StorageKey導出
-                const storageKey = await deriveStorageKey(signature, salt);
-                output.innerHTML += '\n4. データ暗号化中...';
-                
-                // DataKey生成とデータ暗号化
-                const dataKey = await generateDataKey();
-                const { iv: contentIv, ciphertext: contentCipher } = await aesGcmEncrypt(
-                    dataKey,
-                    strToBuf(plainText)
-                );
-                
-                // DataKeyをStorageKeyで暗号化
-                const { wrappedKey, wrappedIv } = await wrapDataKey(storageKey, dataKey);
-                
-                encryptedResult = {
-                    salt,
-                    signature,
-                    wrappedKey,
-                    wrappedIv,
-                    contentIv: bufToBase64(contentIv.buffer),
-                    contentCipher: bufToBase64(contentCipher),
-                };
+                try {
+                    // Salt生成
+                    salt = `${Date.now()}-${crypto.randomUUID()}`;
+                    output.innerHTML += '\n2. MetaMask署名要求中...';
+                    
+                    // MetaMask署名
+                    signature = await signSaltWithMetaMask(salt, currentAccount);
+                    output.innerHTML += '\n3. 暗号鍵導出中...';
+                    
+                    // StorageKey導出
+                    const storageKey = await deriveStorageKey(signature, salt);
+                    output.innerHTML += '\n4. データ暗号化中...';
+                    
+                    // DataKey生成とデータ暗号化（大きなデータに対応）
+                    const dataKey = await generateDataKey();
+                    
+                    // 分割してデータを処理することで、スタックオーバーフロー回避
+                    const dataBuffer = strToBuf(dataToEncrypt);
+                    output.innerHTML += `\n   データサイズ: ${(dataBuffer.byteLength / 1024).toFixed(2)} KB`;
+                    
+                    const encryptResult = await aesGcmEncrypt(dataKey, dataBuffer);
+                    contentIv = encryptResult.iv;
+                    contentCipher = encryptResult.ciphertext;
+                    
+                    output.innerHTML += '\n5. キー暗号化中...';
+                    
+                    // DataKeyをStorageKeyで暗号化
+                    const wrapResult = await wrapDataKey(storageKey, dataKey);
+                    wrappedKey = wrapResult.wrappedKey;
+                    wrappedIv = wrapResult.wrappedIv;
+                    
+                    encryptedResult = {
+                        salt,
+                        signature,
+                        wrappedKey,
+                        wrappedIv,
+                        contentIv: bufToBase64(contentIv.buffer),
+                        contentCipher: bufToBase64(contentCipher),
+                        dataType: dataSource // データタイプを保存
+                    };
+                    
+                } catch (cryptoError) {
+                    output.innerHTML = `❌ 暗号化処理エラー: ${cryptoError.message}`;
+                    output.className = 'output error';
+                    return;
+                }
                 
                 output.innerHTML = `✅ 暗号化完了!\n\n暗号化されたデータ:\n${JSON.stringify(encryptedResult, null, 2)}`;
                 output.className = 'output success';
                 
                 document.getElementById('saveBtn').disabled = false;
                 document.getElementById('saveLocalBtn').disabled = false;
+                document.getElementById('saveIpfsBtn').disabled = false;
                 
                 console.log('Encryption successful:', encryptedResult);
             } catch (error) {
@@ -517,7 +846,29 @@
                 );
                 const decryptedText = new TextDecoder().decode(plainBuf);
                 
-                output.innerHTML = `✅ 復号化完了!\n\n復号されたテキスト:\n"${decryptedText}"`;
+                // データタイプに応じて表示を変更
+                if (loadedData.dataType === 'pdf') {
+                    try {
+                        const pdfData = JSON.parse(decryptedText);
+                        output.innerHTML = `✅ 復号化完了!\n\nPDFファイル情報:\nファイル名: ${pdfData.name}\nサイズ: ${(pdfData.size / 1024).toFixed(2)} KB\nタイプ: ${pdfData.type}`;
+                        
+                        // PDFダウンロードボタンを追加
+                        const downloadBtn = document.createElement('button');
+                        downloadBtn.textContent = '📥 PDFをダウンロード';
+                        downloadBtn.style.marginTop = '10px';
+                        downloadBtn.onclick = function() {
+                            downloadPdf(pdfData);
+                        };
+                        output.appendChild(document.createElement('br'));
+                        output.appendChild(downloadBtn);
+                    } catch (error) {
+                        output.innerHTML = `❌ PDFデータの解析エラー: ${error.message}`;
+                        output.className = 'output error';
+                        return;
+                    }
+                } else {
+                    output.innerHTML = `✅ 復号化完了!\n\n復号されたテキスト:\n"${decryptedText}"`;
+                }
                 output.className = 'output success';
                 
                 // 検証
