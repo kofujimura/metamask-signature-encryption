@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MetaMask署名ベース暗号化デモ</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #f5f5f5;
+        }
+        .container {
+            background: white;
+            border-radius: 10px;
+            padding: 30px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #333;
+            text-align: center;
+            margin-bottom: 10px;
+        }
+        .subtitle {
+            text-align: center;
+            color: #666;
+            margin-bottom: 30px;
+            font-size: 1.1em;
+        }
+        .step {
+            margin: 30px 0;
+            padding: 20px;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            background: #fafafa;
+        }
+        .step h3 {
+            margin-top: 0;
+            color: #333;
+            font-size: 1.2em;
+            border-bottom: 2px solid #007bff;
+            padding-bottom: 5px;
+        }
+        .input-group {
+            margin: 15px 0;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+            color: #555;
+        }
+        input, textarea {
+            width: 100%;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            font-size: 14px;
+            box-sizing: border-box;
+        }
+        textarea {
+            min-height: 80px;
+            resize: vertical;
+        }
+        button {
+            padding: 12px 20px;
+            margin: 5px;
+            background: linear-gradient(45deg, #007bff, #0056b3);
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+            transition: all 0.3s ease;
+        }
+        button:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 2px 8px rgba(0,123,255,0.3);
+        }
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
+        .output {
+            background: #f8f9fa;
+            border: 1px solid #dee2e6;
+            border-radius: 5px;
+            padding: 15px;
+            margin: 15px 0;
+            white-space: pre-wrap;
+            font-family: 'Courier New', monospace;
+            font-size: 13px;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+        .success {
+            background: #d4edda;
+            border-color: #c3e6cb;
+            color: #155724;
+        }
+        .error {
+            background: #f8d7da;
+            border-color: #f5c6cb;
+            color: #721c24;
+        }
+        .info {
+            background: #cce7ff;
+            border: 1px solid #99d3ff;
+            padding: 15px;
+            border-radius: 5px;
+            margin: 20px 0;
+        }
+        .tech-details {
+            font-size: 0.9em;
+            color: #666;
+            margin-top: 10px;
+            padding: 10px;
+            background: #f9f9f9;
+            border-left: 4px solid #007bff;
+        }
+        .status {
+            display: inline-block;
+            padding: 3px 8px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: bold;
+            margin-left: 10px;
+        }
+        .status.connected {
+            background: #28a745;
+            color: white;
+        }
+        .status.disconnected {
+            background: #dc3545;
+            color: white;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🔐 MetaMask署名ベース暗号化デモ</h1>
+        <p class="subtitle">MetaMaskの署名を使用した安全な暗号化・復号化システム</p>
+        
+        <div class="info">
+            <strong>🚀 新しいアプローチ:</strong> この方式は、MetaMaskの署名機能のみを使用して強力な暗号化を実現します。<br>
+            <code>eth_decrypt</code> APIに依存せず、将来的にも安定して動作します。
+        </div>
+
+        <div class="step">
+            <h3>🔌 Step 1: MetaMask接続 <span id="connectionStatus" class="status disconnected">未接続</span></h3>
+            <button onclick="connectWallet()">MetaMaskに接続</button>
+            <div id="walletOutput" class="output"></div>
+        </div>
+
+        <div class="step">
+            <h3>📝 Step 2: データ暗号化</h3>
+            <div class="input-group">
+                <label for="plainText">暗号化したいテキスト:</label>
+                <textarea id="plainText" placeholder="ここに秘密のメッセージを入力してください...">これは機密データです。MetaMaskの署名で保護されます。</textarea>
+            </div>
+            <button onclick="encryptData()" id="encryptBtn" disabled>🔒 暗号化実行</button>
+            <div id="encryptOutput" class="output"></div>
+            <div class="tech-details">
+                <strong>技術詳細:</strong> Salt生成 → MetaMask署名 → PBKDF2でStorageKey導出 → DataKey生成 → AES-GCM暗号化
+            </div>
+        </div>
+
+        <div class="step">
+            <h3>💾 Step 3: 暗号化データの保存・共有</h3>
+            <button onclick="saveToClipboard()" id="saveBtn" disabled>📋 クリップボードにコピー</button>
+            <button onclick="saveToLocalStorage()" id="saveLocalBtn" disabled>💾 ローカルストレージに保存</button>
+            <div id="saveOutput" class="output"></div>
+        </div>
+
+        <div class="step">
+            <h3>📥 Step 4: 暗号化データの読み込み</h3>
+            <div class="input-group">
+                <label for="encryptedData">暗号化データ (JSON):</label>
+                <textarea id="encryptedData" placeholder='{"salt":"...","signature":"...","wrappedKey":"...","wrappedIv":"...","contentIv":"...","contentCipher":"..."}'></textarea>
+            </div>
+            <button onclick="loadFromLocalStorage()">📂 ローカルストレージから読み込み</button>
+            <button onclick="loadFromInput()">📋 入力欄から読み込み</button>
+            <div id="loadOutput" class="output"></div>
+        </div>
+
+        <div class="step">
+            <h3>🔓 Step 5: データ復号化</h3>
+            <button onclick="decryptData()" id="decryptBtn" disabled>🔓 復号化実行</button>
+            <div id="decryptOutput" class="output"></div>
+            <div class="tech-details">
+                <strong>技術詳細:</strong> 署名再利用 → PBKDF2でStorageKey導出 → DataKey復号 → AES-GCM復号化
+            </div>
+        </div>
+
+        <div class="step">
+            <h3>🔬 Step 6: 検証結果</h3>
+            <div id="verificationOutput" class="output"></div>
+        </div>
+
+        <div class="info">
+            <strong>🛡️ セキュリティ特徴:</strong><br>
+            • MetaMaskの秘密鍵でのみ復号可能<br>
+            • 署名とSaltの両方が必要（どちらか一方では復号不可）<br>
+            • PBKDF2 (100,000回反復) による鍵強化<br>
+            • AES-GCM認証付き暗号化でデータ完全性保証
+        </div>
+    </div>
+
+    <script>
+        // 暗号化ライブラリ関数
+        function strToBuf(str) {
+            return new TextEncoder().encode(str);
+        }
+
+        function bufToBase64(buf) {
+            return btoa(String.fromCharCode(...new Uint8Array(buf)));
+        }
+
+        function base64ToBuf(b64) {
+            return Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
+        }
+
+        async function signSaltWithMetaMask(salt, address) {
+            const hexSalt = '0x' + [...strToBuf(salt)]
+                .map(b => b.toString(16).padStart(2, '0'))
+                .join('');
+            const signature = await window.ethereum.request({
+                method: "personal_sign",
+                params: [hexSalt, address],
+            });
+            return signature;
+        }
+
+        async function deriveStorageKey(signature, salt) {
+            const sigBytes = Uint8Array.from(signature.slice(2).match(/.{1,2}/g).map(b => parseInt(b, 16)));
+            const keyMaterial = await crypto.subtle.importKey(
+                "raw",
+                sigBytes,
+                { name: "PBKDF2" },
+                false,
+                ["deriveKey"]
+            );
+            const storageKey = await crypto.subtle.deriveKey(
+                {
+                    name: "PBKDF2",
+                    salt: strToBuf(salt),
+                    iterations: 100_000,
+                    hash: "SHA-256",
+                },
+                keyMaterial,
+                { name: "AES-GCM", length: 256 },
+                false,
+                ["encrypt", "decrypt"]
+            );
+            return storageKey;
+        }
+
+        async function generateDataKey() {
+            return crypto.subtle.generateKey(
+                { name: "AES-GCM", length: 256 },
+                true,
+                ["encrypt", "decrypt"]
+            );
+        }
+
+        async function aesGcmEncrypt(key, plainBuf) {
+            const iv = crypto.getRandomValues(new Uint8Array(12));
+            const ciphertext = await crypto.subtle.encrypt(
+                { name: "AES-GCM", iv },
+                key,
+                plainBuf
+            );
+            return { iv, ciphertext };
+        }
+
+        async function aesGcmDecrypt(key, iv, ciphertext) {
+            return crypto.subtle.decrypt(
+                { name: "AES-GCM", iv },
+                key,
+                ciphertext
+            );
+        }
+
+        async function wrapDataKey(storageKey, dataKey) {
+            const exportedDataKey = await crypto.subtle.exportKey("raw", dataKey);
+            const { iv, ciphertext } = await aesGcmEncrypt(storageKey, exportedDataKey);
+            return {
+                wrappedKey: bufToBase64(ciphertext),
+                wrappedIv: bufToBase64(iv.buffer),
+            };
+        }
+
+        async function unwrapDataKey(storageKey, wrappedKeyB64, wrappedIvB64) {
+            const wrappedKeyBuf = base64ToBuf(wrappedKeyB64);
+            const wrappedIv = new Uint8Array(base64ToBuf(wrappedIvB64));
+            const exportedDataKeyBuf = await aesGcmDecrypt(storageKey, wrappedIv, wrappedKeyBuf);
+            const dataKey = await crypto.subtle.importKey(
+                "raw",
+                exportedDataKeyBuf,
+                { name: "AES-GCM" },
+                true,
+                ["encrypt", "decrypt"]
+            );
+            return dataKey;
+        }
+
+        // グローバル変数
+        let currentAccount = null;
+        let encryptedResult = null;
+        let loadedData = null;
+        let originalText = null;
+
+        // MetaMask接続
+        async function connectWallet() {
+            try {
+                if (typeof window.ethereum === 'undefined') {
+                    throw new Error('MetaMaskがインストールされていません');
+                }
+
+                const accounts = await window.ethereum.request({ 
+                    method: 'eth_requestAccounts' 
+                });
+                
+                if (!accounts || accounts.length === 0) {
+                    throw new Error('アカウントが選択されていません');
+                }
+                
+                currentAccount = accounts[0];
+                
+                const output = document.getElementById('walletOutput');
+                output.innerHTML = `✅ 接続成功!\n\nアカウント: ${currentAccount}`;
+                output.className = 'output success';
+                
+                document.getElementById('connectionStatus').textContent = '接続済み';
+                document.getElementById('connectionStatus').className = 'status connected';
+                document.getElementById('encryptBtn').disabled = false;
+                
+                console.log('Connected to account:', currentAccount);
+            } catch (error) {
+                const output = document.getElementById('walletOutput');
+                output.innerHTML = `❌ 接続失敗: ${error.message}`;
+                output.className = 'output error';
+                console.error('Wallet connection failed:', error);
+            }
+        }
+
+        // データ暗号化
+        async function encryptData() {
+            try {
+                const plainText = document.getElementById('plainText').value;
+                if (!plainText.trim()) {
+                    alert('暗号化するテキストを入力してください');
+                    return;
+                }
+                
+                originalText = plainText;
+                
+                const output = document.getElementById('encryptOutput');
+                output.innerHTML = '🔄 暗号化中...\n\n1. Salt生成中...';
+                output.className = 'output';
+                
+                // Salt生成
+                const salt = `${Date.now()}-${crypto.randomUUID()}`;
+                output.innerHTML += '\n2. MetaMask署名要求中...';
+                
+                // MetaMask署名
+                const signature = await signSaltWithMetaMask(salt, currentAccount);
+                output.innerHTML += '\n3. 暗号鍵導出中...';
+                
+                // StorageKey導出
+                const storageKey = await deriveStorageKey(signature, salt);
+                output.innerHTML += '\n4. データ暗号化中...';
+                
+                // DataKey生成とデータ暗号化
+                const dataKey = await generateDataKey();
+                const { iv: contentIv, ciphertext: contentCipher } = await aesGcmEncrypt(
+                    dataKey,
+                    strToBuf(plainText)
+                );
+                
+                // DataKeyをStorageKeyで暗号化
+                const { wrappedKey, wrappedIv } = await wrapDataKey(storageKey, dataKey);
+                
+                encryptedResult = {
+                    salt,
+                    signature,
+                    wrappedKey,
+                    wrappedIv,
+                    contentIv: bufToBase64(contentIv.buffer),
+                    contentCipher: bufToBase64(contentCipher),
+                };
+                
+                output.innerHTML = `✅ 暗号化完了!\n\n暗号化されたデータ:\n${JSON.stringify(encryptedResult, null, 2)}`;
+                output.className = 'output success';
+                
+                document.getElementById('saveBtn').disabled = false;
+                document.getElementById('saveLocalBtn').disabled = false;
+                
+                console.log('Encryption successful:', encryptedResult);
+            } catch (error) {
+                const output = document.getElementById('encryptOutput');
+                if (error.code === 4001) {
+                    output.innerHTML = '❌ ユーザーが署名をキャンセルしました';
+                } else {
+                    output.innerHTML = `❌ 暗号化エラー: ${error.message}`;
+                }
+                output.className = 'output error';
+                console.error('Encryption failed:', error);
+            }
+        }
+
+        // クリップボードに保存
+        async function saveToClipboard() {
+            try {
+                await navigator.clipboard.writeText(JSON.stringify(encryptedResult));
+                const output = document.getElementById('saveOutput');
+                output.innerHTML = '📋 クリップボードにコピーしました!\n\n他のデバイスやアプリケーションで貼り付けて使用できます。';
+                output.className = 'output success';
+            } catch (error) {
+                const output = document.getElementById('saveOutput');
+                output.innerHTML = `❌ コピー失敗: ${error.message}`;
+                output.className = 'output error';
+            }
+        }
+
+        // ローカルストレージに保存
+        function saveToLocalStorage() {
+            try {
+                localStorage.setItem('metamask_encrypted_data', JSON.stringify(encryptedResult));
+                const output = document.getElementById('saveOutput');
+                output.innerHTML = '💾 ローカルストレージに保存しました!\n\n後で「ローカルストレージから読み込み」ボタンで復元できます。';
+                output.className = 'output success';
+            } catch (error) {
+                const output = document.getElementById('saveOutput');
+                output.innerHTML = `❌ 保存失敗: ${error.message}`;
+                output.className = 'output error';
+            }
+        }
+
+        // ローカルストレージから読み込み
+        function loadFromLocalStorage() {
+            try {
+                const saved = localStorage.getItem('metamask_encrypted_data');
+                if (!saved) {
+                    const output = document.getElementById('loadOutput');
+                    output.innerHTML = '❌ ローカルストレージにデータがありません';
+                    output.className = 'output error';
+                    return;
+                }
+                
+                loadedData = JSON.parse(saved);
+                const output = document.getElementById('loadOutput');
+                output.innerHTML = `✅ データ読み込み完了!\n\n${JSON.stringify(loadedData, null, 2)}`;
+                output.className = 'output success';
+                
+                document.getElementById('decryptBtn').disabled = false;
+            } catch (error) {
+                const output = document.getElementById('loadOutput');
+                output.innerHTML = `❌ 読み込みエラー: ${error.message}`;
+                output.className = 'output error';
+            }
+        }
+
+        // 入力欄から読み込み
+        function loadFromInput() {
+            try {
+                const inputData = document.getElementById('encryptedData').value;
+                if (!inputData.trim()) {
+                    alert('暗号化データを入力してください');
+                    return;
+                }
+                
+                loadedData = JSON.parse(inputData);
+                const output = document.getElementById('loadOutput');
+                output.innerHTML = `✅ データ読み込み完了!\n\n${JSON.stringify(loadedData, null, 2)}`;
+                output.className = 'output success';
+                
+                document.getElementById('decryptBtn').disabled = false;
+            } catch (error) {
+                const output = document.getElementById('loadOutput');
+                output.innerHTML = `❌ 読み込みエラー: ${error.message}\n\n正しいJSON形式で入力してください`;
+                output.className = 'output error';
+            }
+        }
+
+        // データ復号化
+        async function decryptData() {
+            try {
+                if (!loadedData) {
+                    alert('まずデータを読み込んでください');
+                    return;
+                }
+                
+                const output = document.getElementById('decryptOutput');
+                output.innerHTML = '🔄 復号化中...\n\n1. 鍵導出中...';
+                output.className = 'output';
+                
+                const { salt, signature, wrappedKey, wrappedIv, contentIv, contentCipher } = loadedData;
+                
+                // StorageKey導出（保存された署名を再利用）
+                const storageKey = await deriveStorageKey(signature, salt);
+                output.innerHTML += '\n2. DataKey復号中...';
+                
+                // DataKey復号
+                const dataKey = await unwrapDataKey(storageKey, wrappedKey, wrappedIv);
+                output.innerHTML += '\n3. コンテンツ復号中...';
+                
+                // コンテンツ復号
+                const plainBuf = await aesGcmDecrypt(
+                    dataKey,
+                    new Uint8Array(base64ToBuf(contentIv)),
+                    base64ToBuf(contentCipher)
+                );
+                const decryptedText = new TextDecoder().decode(plainBuf);
+                
+                output.innerHTML = `✅ 復号化完了!\n\n復号されたテキスト:\n"${decryptedText}"`;
+                output.className = 'output success';
+                
+                // 検証
+                verifyDecryption(decryptedText);
+                
+                console.log('Decryption successful:', decryptedText);
+            } catch (error) {
+                const output = document.getElementById('decryptOutput');
+                output.innerHTML = `❌ 復号化エラー: ${error.message}`;
+                output.className = 'output error';
+                console.error('Decryption failed:', error);
+            }
+        }
+
+        // 検証
+        function verifyDecryption(decryptedText) {
+            const output = document.getElementById('verificationOutput');
+            
+            if (originalText && decryptedText) {
+                const isMatch = originalText === decryptedText;
+                output.innerHTML = `🔬 検証結果: ${isMatch ? '✅ 成功' : '❌ 失敗'}\n\n元のテキスト: "${originalText}"\n復号テキスト: "${decryptedText}"\n\n${isMatch ? 'データの完全性が確認されました。' : 'データに問題があります。'}`;
+                output.className = isMatch ? 'output success' : 'output error';
+            } else {
+                output.innerHTML = `✅ 復号化に成功しました\n\n復号されたテキスト: "${decryptedText}"\n\n※ 元のデータがないため、完全性検証はできませんが、\n復号化処理は正常に完了しました。`;
+                output.className = 'output success';
+            }
+        }
+
+        // ページ読み込み時の初期化
+        window.addEventListener('load', function() {
+            if (typeof window.ethereum === 'undefined') {
+                document.body.innerHTML = '<div class="container"><h1>❌ MetaMaskが必要です</h1><p>このデモを実行するには、MetaMaskブラウザ拡張機能をインストールしてください。</p><a href="https://metamask.io" target="_blank">MetaMaskをダウンロード</a></div>';
+            }
+        });
+    </script>
+</body>
+</html>

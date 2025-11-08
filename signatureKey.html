@@ -1,0 +1,171 @@
+<script>
+  // 文字列 → ArrayBuffer
+  function strToBuf(str) {
+    return new TextEncoder().encode(str);
+  }
+
+  // ArrayBuffer → base64（保存しやすくするため）
+  function bufToBase64(buf) {
+    return btoa(String.fromCharCode(...new Uint8Array(buf)));
+  }
+
+  function base64ToBuf(b64) {
+    return Uint8Array.from(atob(b64), c => c.charCodeAt(0)).buffer;
+  }
+
+  // 1. MetaMaskでsaltに署名してsignatureを得る
+  async function signSaltWithMetaMask(salt, address) {
+    const hexSalt = '0x' + [...strToBuf(salt)]
+      .map(b => b.toString(16).padStart(2, '0'))
+      .join('');
+    const signature = await window.ethereum.request({
+      method: "personal_sign",
+      params: [hexSalt, address],
+    });
+    return signature;
+  }
+
+  // 2. 署名文字列をKDFにかけてAES鍵を作る（storageKey）
+  async function deriveStorageKey(signature, salt) {
+    // signatureはhex文字列で来るのでバイトに戻す
+    const sigBytes = Uint8Array.from(signature.slice(2).match(/.{1,2}/g).map(b => parseInt(b, 16)));
+    const keyMaterial = await crypto.subtle.importKey(
+      "raw",
+      sigBytes,
+      { name: "PBKDF2" },
+      false,
+      ["deriveKey"]
+    );
+    const storageKey = await crypto.subtle.deriveKey(
+      {
+        name: "PBKDF2",
+        salt: strToBuf(salt),
+        iterations: 100_000,
+        hash: "SHA-256",
+      },
+      keyMaterial,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+    return storageKey;
+  }
+
+  // 3. ランダムなdataKeyを作る
+  async function generateDataKey() {
+    return crypto.subtle.generateKey(
+      { name: "AES-GCM", length: 256 },
+      true, // exportable
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  // 4. AES-GCMで暗号化
+  async function aesGcmEncrypt(key, plainBuf) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv },
+      key,
+      plainBuf
+    );
+    return { iv, ciphertext };
+  }
+
+  async function aesGcmDecrypt(key, iv, ciphertext) {
+    return crypto.subtle.decrypt(
+      { name: "AES-GCM", iv },
+      key,
+      ciphertext
+    );
+  }
+
+  // 5. dataKeyをstorageKeyで包む（wrap）
+  async function wrapDataKey(storageKey, dataKey) {
+    const exportedDataKey = await crypto.subtle.exportKey("raw", dataKey);
+    const { iv, ciphertext } = await aesGcmEncrypt(storageKey, exportedDataKey);
+    return {
+      wrappedKey: bufToBase64(ciphertext),
+      wrappedIv: bufToBase64(iv.buffer),
+    };
+  }
+
+  // 6. unwrapしてdataKeyを取り戻す
+  async function unwrapDataKey(storageKey, wrappedKeyB64, wrappedIvB64) {
+    const wrappedKeyBuf = base64ToBuf(wrappedKeyB64);
+    const wrappedIv = new Uint8Array(base64ToBuf(wrappedIvB64));
+    const exportedDataKeyBuf = await aesGcmDecrypt(storageKey, wrappedIv, wrappedKeyBuf);
+    // 復元
+    const dataKey = await crypto.subtle.importKey(
+      "raw",
+      exportedDataKeyBuf,
+      { name: "AES-GCM" },
+      true,
+      ["encrypt", "decrypt"]
+    );
+    return dataKey;
+  }
+
+  // --- 実際の暗号化フロー ---
+  async function encryptFlow(plainText) {
+    // 0. ユーザーアドレスを取得
+    const [address] = await window.ethereum.request({ method: 'eth_requestAccounts' });
+
+    // 1. salt作成（日時＋ランダム）
+    const salt = `${Date.now()}-${crypto.randomUUID()}`;
+
+    // 2. saltに署名（ここがMetaMaskの出番）
+    const signature = await signSaltWithMetaMask(salt, address);
+
+    // 3. 署名＋saltからstorageKey導出
+    const storageKey = await deriveStorageKey(signature, salt);
+
+    // 4. コンテンツを暗号化するためのdataKeyを生成
+    const dataKey = await generateDataKey();
+
+    // 5. 本文をdataKeyで暗号化
+    const { iv: contentIv, ciphertext: contentCipher } = await aesGcmEncrypt(
+      dataKey,
+      strToBuf(plainText)
+    );
+
+    // 6. dataKeyをstorageKeyで包む
+    const { wrappedKey, wrappedIv } = await wrapDataKey(storageKey, dataKey);
+
+    // 7. 保存すべきものを返す
+    return {
+      salt,
+      signature,               // ←これが大事。復号時に再利用する
+      wrappedKey,
+      wrappedIv,
+      contentIv: bufToBase64(contentIv.buffer),
+      contentCipher: bufToBase64(contentCipher),
+    };
+  }
+
+  // --- 復号フロー ---
+  async function decryptFlow(saved) {
+    const { salt, signature, wrappedKey, wrappedIv, contentIv, contentCipher } = saved;
+
+    // 1. 暗号化時と同じsignatureを“保存から”取り出して使う
+    const storageKey = await deriveStorageKey(signature, salt);
+
+    // 2. storageKeyでdataKeyを復号
+    const dataKey = await unwrapDataKey(storageKey, wrappedKey, wrappedIv);
+
+    // 3. dataKeyで本文を復号
+    const plainBuf = await aesGcmDecrypt(
+      dataKey,
+      new Uint8Array(base64ToBuf(contentIv)),
+      base64ToBuf(contentCipher)
+    );
+    return new TextDecoder().decode(plainBuf);
+  }
+
+  // 使い方サンプル（コンソールで）
+  // (async () => {
+  //   const saved = await encryptFlow("これは秘密のメッセージです");
+  //   console.log("保存しておくべきデータ:", saved);
+  //   const plain = await decryptFlow(saved);
+  //   console.log("復号結果:", plain);
+  // })();
+</script>
